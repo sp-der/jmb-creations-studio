@@ -19,3 +19,7 @@ verify_jwt = false
 verify_jwt = false
 [functions.jmb-review-manual-payment]
 verify_jwt = false
+
+[functions.jmb-order-presence]
+# Validates the live account or private order token inside the handler.
+verify_jwt = false

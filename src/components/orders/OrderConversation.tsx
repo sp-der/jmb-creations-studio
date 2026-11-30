@@ -21,6 +21,9 @@ export function OrderConversation({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
+  const [otherTyping, setOtherTyping] = useState(false);
+  const lastEdit = useRef(0);
+  const typingPulse = useRef<() => void>(() => {});
   const request = useRef<{ id: string; body: string } | null>(null);
   const readCallback = useRef(onRead);
   readCallback.current = onRead;
@@ -85,13 +88,87 @@ export function OrderConversation({
       document.removeEventListener("visibilitychange", visible);
     };
   }, [orderId, token, admin, readOnly]);
+  // Lightweight, authorized presence checks also detect new messages and read receipts.
+  // The existing five-second message refresh remains a fallback if presence is unavailable.
+  useEffect(() => {
+    setOtherTyping(false);
+    lastEdit.current = 0;
+    if (readOnly) return;
+    const sessionId = crypto.randomUUID();
+    let active = true;
+    let inFlight = false;
+    let posted = false;
+    let revision: string | null = null;
+    async function pulse() {
+      if (!active || inFlight || document.hidden) return;
+      inFlight = true;
+      const typing = lastEdit.current > 0 && Date.now() - lastEdit.current < 3000;
+      try {
+        const result = await orderCommunication<{ typing: boolean; revision: string }>(
+          "presence",
+          { orderId, token, sessionId, typing: typing ? true : posted ? false : null },
+          admin,
+        );
+        if (!active) return;
+        posted = typing;
+        setOtherTyping(result.typing === true);
+        if (typeof result.revision === "string") {
+          const changed = revision !== null && revision !== result.revision;
+          revision = result.revision;
+          if (changed) void refresh.current();
+        }
+      } catch {
+        // Presence is optional. Do not interrupt normal messaging or email delivery.
+        if (active) setOtherTyping(false);
+      } finally {
+        inFlight = false;
+      }
+    }
+    typingPulse.current = () => void pulse();
+    void pulse();
+    const interval = window.setInterval(() => void pulse(), 1800);
+    const visible = () => {
+      lastEdit.current = 0;
+      if (!document.hidden) void pulse();
+      else setOtherTyping(false);
+    };
+    document.addEventListener("visibilitychange", visible);
+    return () => {
+      active = false;
+      typingPulse.current = () => {};
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", visible);
+    };
+  }, [orderId, token, admin, readOnly]);
+
   useEffect(() => {
     if (list.current) list.current.scrollTop = list.current.scrollHeight;
   }, [messages.length]);
+  useEffect(() => {
+    const el = list.current;
+    if (otherTyping && el && el.scrollHeight - el.scrollTop - el.clientHeight < 120)
+      el.scrollTop = el.scrollHeight;
+  }, [otherTyping]);
+
+  function stopTyping() {
+    lastEdit.current = 0;
+    typingPulse.current();
+  }
+  function editDraft(value: string) {
+    setDraft(value);
+    if (!value.trim()) {
+      stopTyping();
+      return;
+    }
+    const wasTyping = lastEdit.current > 0 && Date.now() - lastEdit.current < 3000;
+    lastEdit.current = Date.now();
+    if (!wasTyping) typingPulse.current();
+  }
   async function send(event: FormEvent) {
     event.preventDefault();
     const body = draft.trim();
     if (!body || busy) return;
+    stopTyping();
     if (!request.current || request.current.body !== body)
       request.current = { id: crypto.randomUUID(), body };
     setBusy(true);
@@ -146,10 +223,31 @@ export function OrderConversation({
             >
               <p className="mb-1 text-xs font-bold">{m.sender_name}</p>
               <p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{m.body}</p>
-              <p className="mt-2 text-[10px] opacity-75">{orderDate(m.created_at)}</p>
+              <p className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[10px] opacity-75">
+                <span>{orderDate(m.created_at)}</span>
+                {m.sender === (admin ? "admin" : "customer") && (
+                  <span className="font-semibold">
+                    {(admin ? m.customer_seen_at : m.admin_seen_at) ? "✓✓ Seen" : "✓ Sent"}
+                  </span>
+                )}
+              </p>
             </div>
           </div>
         ))}
+        {otherTyping && !readOnly && (
+          <div className="flex items-center gap-3 text-xs text-muted-foreground">
+            <span aria-hidden="true" className="flex items-center gap-1 rounded-2xl border border-border bg-card px-4 py-3">
+              {[0, 150, 300].map((delay) => (
+                <span
+                  key={delay}
+                  className="size-2 rounded-full bg-primary/65 motion-safe:animate-bounce"
+                  style={{ animationDelay: `${delay}ms` }}
+                />
+              ))}
+            </span>
+            <span>{admin ? "Customer is typing…" : "JMB is typing…"}</span>
+          </div>
+        )}
       </div>
       {error && (
         <p role="alert" className="px-4 py-2 text-sm text-destructive">
@@ -168,7 +266,8 @@ export function OrderConversation({
           <Textarea
             id={`message-${orderId}`}
             value={draft}
-            onChange={(e) => setDraft(e.target.value)}
+            onChange={(e) => editDraft(e.target.value)}
+            onBlur={stopTyping}
             maxLength={4000}
             disabled={busy}
             placeholder={admin ? "Reply to customer…" : "Message JMB…"}

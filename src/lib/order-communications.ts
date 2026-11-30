@@ -36,10 +36,12 @@ export async function orderCommunication<T>(
         ...(session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {}),
         "Content-Type": "application/json",
       };
-  const response = await fetch(`${url}/functions/v1/${action === "purge" ? "jmb-order-purge" : "jmb-order-communications"}`, {
+  const endpoint = action === "purge" ? "jmb-order-purge" : action === "presence" ? "jmb-order-presence" : "jmb-order-communications";
+  const response = await fetch(`${url}/functions/v1/${endpoint}`, {
     method: "POST",
     headers: { ...headers, apikey: anon },
     body: JSON.stringify({ ...input, action }),
+    ...(action === "presence" ? { signal: AbortSignal.timeout(7000) } : {}),
   });
   const result = await response.json();
   if (!response.ok) throw new Error(result.error || "Could not load conversation.");
